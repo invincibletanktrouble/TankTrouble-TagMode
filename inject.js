@@ -221,7 +221,7 @@ function stepAntiAfkWiggle(localTankByPid, mazeGame) {
   }
 }
 
-// Smooth 60 FPS overhead label state
+// Smooth 60 FPS overhead label state (supports highlighted WINNER! celebration label)
 const labelNodesByPid = new Map();
 const matchedBaseNodeByPid = new Map();
 const matchedWorldPosByPid = new Map();
@@ -274,8 +274,9 @@ function updateSmoothOverheadLabelsLive(mazeGame) {
 
         if (gx === null || gy === null || Number.isNaN(gx) || Number.isNaN(gy)) continue;
 
+        const isWinnerLabel = info.text === "WINNER!";
         const sx = cachedRect.left + gx * scaleX;
-        const sy = cachedRect.top + gy * scaleY - 28;
+        const sy = cachedRect.top + gy * scaleY - (isWinnerLabel ? 32 : 28);
         if (sx < -100 || sy < -100) continue;
 
         activePids.add(pid);
@@ -297,6 +298,11 @@ function updateSmoothOverheadLabelsLive(mazeGame) {
         if (el.__lastColor !== info.color) {
           el.style.color = info.color;
           el.__lastColor = info.color;
+        }
+        if (el.__lastWinner !== isWinnerLabel) {
+          el.style.fontSize = isWinnerLabel ? "14px" : "11px";
+          el.style.filter = isWinnerLabel ? "drop-shadow(0 0 6px rgba(255, 215, 0, 0.95))" : "";
+          el.__lastWinner = isWinnerLabel;
         }
 
         el.style.transform = `translate3d(${sx.toFixed(2)}px, ${sy.toFixed(2)}px, 0) translateX(-50%)`;
@@ -423,7 +429,7 @@ function shouldBlockKeyCode(kc) {
 });
 
 // =========================================================================
-// New Dying Method: Exact 180ms Autopilot Cycle (Pure Keys/Mouse, Normal Speed)
+// Round-End Dying Method: Exact 180ms Autopilot Cycle (Runs after 5s Celebration)
 // =========================================================================
 let autopilotInterval = null;
 let autopilotTurnDir = 0; // -1 left, 1 right, 0 none
@@ -444,6 +450,18 @@ function markChaosEventFinished(evId) {
   if (finishedChaosEventIds.size > 40) {
     const first = finishedChaosEventIds.values().next().value;
     if (first) finishedChaosEventIds.delete(first);
+  }
+}
+
+function unlockAllWeLockedTanks() {
+  for (let i = 0; i < lastLocalTankInstances.length; i++) {
+    const tank = lastLocalTankInstances[i];
+    if (!tank) continue;
+    if (weLockedTanks.has(tank)) {
+      if (typeof tank.setLocked === "function") tank.setLocked(false);
+      else tank.locked = false;
+      weLockedTanks.delete(tank);
+    }
   }
 }
 
@@ -677,6 +695,11 @@ window.addEventListener("message", (event) => {
       antiAfkStateByPid.clear();
     }
 
+    // Instantly unlock tanks when entering 5s celebration or when unfreezing
+    if (window.__TT_LOCAL_FROZEN_PIDS__.size === 0) {
+      unlockAllWeLockedTanks();
+    }
+
     if (event.data.tankRoles) {
       window.__TT_TANK_ROLES__ = event.data.tankRoles;
     }
@@ -756,11 +779,11 @@ function sanitizeOutgoingPacket(raw) {
   return out;
 }
 
-if (window.WebSocket?.prototype?.send && !window.WebSocket.prototype.__ttV66Send) {
+if (window.WebSocket?.prototype?.send && !window.WebSocket.prototype.__ttV67Send) {
   const origProtoSend = window.WebSocket.prototype.send;
   window.WebSocket.prototype.send = function (data) {
-    if (!this.__ttV66MsgHooked) {
-      this.__ttV66MsgHooked = true;
+    if (!this.__ttV67MsgHooked) {
+      this.__ttV67MsgHooked = true;
       try {
         this.addEventListener("message", (event) => parseSocketPayload(event.data, false));
       } catch (e) {}
@@ -768,10 +791,10 @@ if (window.WebSocket?.prototype?.send && !window.WebSocket.prototype.__ttV66Send
     parseSocketPayload(data, true);
     return origProtoSend.call(this, sanitizeOutgoingPacket(data));
   };
-  window.WebSocket.prototype.__ttV66Send = true;
+  window.WebSocket.prototype.__ttV67Send = true;
 }
 
-// 3. Per-PID Native Tank Prototype Hooks (v61.0 stone-still freeze + normal-speed OUT wiggle)
+// 3. Per-PID Native Tank Prototype Hooks (stone-still freeze + normal-speed OUT wiggle)
 const hookedProtos = new WeakSet();
 const weLockedTanks = new WeakSet();
 
@@ -785,84 +808,84 @@ function hookTankPrototype(sampleTank) {
   const isPidGunLocked = (t) => window.__TT_IN_MAZE__ && !window.__TT_CHAOS_END__ && window.__TT_LOCK_GUNS__ && window.__TT_LOCAL_GUN_LOCK_PIDS__.has(getPid(t));
   const getAfkDir = (t) => getAntiAfkDir(getPid(t));
 
-  if (typeof proto.setFireDown === "function" && !proto.__ttV66Fire) {
+  if (typeof proto.setFireDown === "function" && !proto.__ttV67Fire) {
     const orig = proto.setFireDown;
     proto.setFireDown = function (val) {
       return orig.call(this, isPidGunLocked(this) ? false : val);
     };
-    proto.__ttV66Fire = true;
+    proto.__ttV67Fire = true;
   }
 
-  if (typeof proto.getFireDown === "function" && !proto.__ttV66GetFire) {
+  if (typeof proto.getFireDown === "function" && !proto.__ttV67GetFire) {
     const orig = proto.getFireDown;
     proto.getFireDown = function () {
       if (isPidGunLocked(this)) return false;
       return orig.apply(this, arguments);
     };
-    proto.__ttV66GetFire = true;
+    proto.__ttV67GetFire = true;
   }
 
-  if (typeof proto.setLocked === "function" && !proto.__ttV66Lock) {
+  if (typeof proto.setLocked === "function" && !proto.__ttV67Lock) {
     const orig = proto.setLocked;
     proto.setLocked = function (val) {
       if (getAfkDir(this) !== 0) return orig.call(this, false);
       return orig.call(this, isPidFrozen(this) ? true : val);
     };
-    proto.__ttV66Lock = true;
+    proto.__ttV67Lock = true;
   }
 
-  if (typeof proto.getLocked === "function" && !proto.__ttV66GetLock) {
+  if (typeof proto.getLocked === "function" && !proto.__ttV67GetLock) {
     const orig = proto.getLocked;
     proto.getLocked = function () {
       if (getAfkDir(this) !== 0) return false;
       if (isPidFrozen(this)) return true;
       return orig.apply(this, arguments);
     };
-    proto.__ttV66GetLock = true;
+    proto.__ttV67GetLock = true;
   }
 
   ["setForward", "setBack"].forEach((fnName) => {
-    if (typeof proto[fnName] === "function" && !proto[`__ttV66_${fnName}`]) {
+    if (typeof proto[fnName] === "function" && !proto[`__ttV67_${fnName}`]) {
       const orig = proto[fnName];
       proto[fnName] = function (val) {
         return orig.call(this, isPidFrozen(this) ? false : val);
       };
-      proto[`__ttV66_${fnName}`] = true;
+      proto[`__ttV67_${fnName}`] = true;
     }
   });
 
   ["getForward", "getBack"].forEach((fnName) => {
-    if (typeof proto[fnName] === "function" && !proto[`__ttV66_${fnName}`]) {
+    if (typeof proto[fnName] === "function" && !proto[`__ttV67_${fnName}`]) {
       const orig = proto[fnName];
       proto[fnName] = function () {
         if (isPidFrozen(this)) return false;
         return orig.apply(this, arguments);
       };
-      proto[`__ttV66_${fnName}`] = true;
+      proto[`__ttV67_${fnName}`] = true;
     }
   });
 
-  if (typeof proto.setLeft === "function" && !proto.__ttV66_setLeft) {
+  if (typeof proto.setLeft === "function" && !proto.__ttV67_setLeft) {
     const orig = proto.setLeft;
     proto.setLeft = function (val) {
       const dir = getAfkDir(this);
       if (dir !== 0) return orig.call(this, dir < 0);
       return orig.call(this, isPidFrozen(this) ? false : val);
     };
-    proto.__ttV66_setLeft = true;
+    proto.__ttV67_setLeft = true;
   }
 
-  if (typeof proto.setRight === "function" && !proto.__ttV66_setRight) {
+  if (typeof proto.setRight === "function" && !proto.__ttV67_setRight) {
     const orig = proto.setRight;
     proto.setRight = function (val) {
       const dir = getAfkDir(this);
       if (dir !== 0) return orig.call(this, dir > 0);
       return orig.call(this, isPidFrozen(this) ? false : val);
     };
-    proto.__ttV66_setRight = true;
+    proto.__ttV67_setRight = true;
   }
 
-  if (typeof proto.getLeft === "function" && !proto.__ttV66_getLeft) {
+  if (typeof proto.getLeft === "function" && !proto.__ttV67_getLeft) {
     const orig = proto.getLeft;
     proto.getLeft = function () {
       const dir = getAfkDir(this);
@@ -870,10 +893,10 @@ function hookTankPrototype(sampleTank) {
       if (isPidFrozen(this)) return false;
       return orig.apply(this, arguments);
     };
-    proto.__ttV66_getLeft = true;
+    proto.__ttV67_getLeft = true;
   }
 
-  if (typeof proto.getRight === "function" && !proto.__ttV66_getRight) {
+  if (typeof proto.getRight === "function" && !proto.__ttV67_getRight) {
     const orig = proto.getRight;
     proto.getRight = function () {
       const dir = getAfkDir(this);
@@ -881,11 +904,11 @@ function hookTankPrototype(sampleTank) {
       if (isPidFrozen(this)) return false;
       return orig.apply(this, arguments);
     };
-    proto.__ttV66_getRight = true;
+    proto.__ttV67_getRight = true;
   }
 
   ["getSpeed", "_computeSpeed"].forEach((fnName) => {
-    if (typeof proto[fnName] === "function" && !proto[`__ttV66_${fnName}`]) {
+    if (typeof proto[fnName] === "function" && !proto[`__ttV67_${fnName}`]) {
       const orig = proto[fnName];
       proto[fnName] = function () {
         if (isPidFrozen(this)) {
@@ -894,13 +917,13 @@ function hookTankPrototype(sampleTank) {
         }
         return orig.apply(this, arguments);
       };
-      proto[`__ttV66_${fnName}`] = true;
+      proto[`__ttV67_${fnName}`] = true;
     }
   });
 
   // Normal rotation speed during OUT wiggle (no speed multiplier tamper), 0 while strictly frozen
   ["getRotationSpeed", "_computeRotationSpeed"].forEach((fnName) => {
-    if (typeof proto[fnName] === "function" && !proto[`__ttV66_${fnName}`]) {
+    if (typeof proto[fnName] === "function" && !proto[`__ttV67_${fnName}`]) {
       const orig = proto[fnName];
       proto[fnName] = function () {
         if (getAfkDir(this) !== 0) {
@@ -912,7 +935,7 @@ function hookTankPrototype(sampleTank) {
         }
         return orig.apply(this, arguments);
       };
-      proto[`__ttV66_${fnName}`] = true;
+      proto[`__ttV67_${fnName}`] = true;
     }
   });
 
@@ -948,26 +971,26 @@ function hookTankPrototype(sampleTank) {
     }
   };
 
-  if (typeof proto.setTankState === "function" && !proto.__ttV66State) {
+  if (typeof proto.setTankState === "function" && !proto.__ttV67State) {
     const orig = proto.setTankState;
     proto.setTankState = function (st) {
       applyStateGuards(this, st);
       return orig.call(this, st);
     };
-    proto.__ttV66State = true;
+    proto.__ttV67State = true;
   }
 
-  if (typeof proto.getTankState === "function" && !proto.__ttV66GetState) {
+  if (typeof proto.getTankState === "function" && !proto.__ttV67GetState) {
     const orig = proto.getTankState;
     proto.getTankState = function () {
       const st = orig.apply(this, arguments);
       applyStateGuards(this, st);
       return st;
     };
-    proto.__ttV66GetState = true;
+    proto.__ttV67GetState = true;
   }
 
-  if (typeof proto.update === "function" && !proto.__ttV66Update) {
+  if (typeof proto.update === "function" && !proto.__ttV67Update) {
     const orig = proto.update;
     proto.update = function () {
       if (isPidGunLocked(this)) this.fireDown = false;
@@ -990,7 +1013,7 @@ function hookTankPrototype(sampleTank) {
       }
       return orig.apply(this, arguments);
     };
-    proto.__ttV66Update = true;
+    proto.__ttV67Update = true;
   }
 
   hookedProtos.add(proto);
@@ -1230,16 +1253,16 @@ function suppressPhaserInputs(g) {
 }
 
 function installPhaserHooks() {
-  if (window.Phaser?.Sprite?.prototype?.preUpdate && !window.Phaser.Sprite.prototype.__ttV66Hooked) {
+  if (window.Phaser?.Sprite?.prototype?.preUpdate && !window.Phaser.Sprite.prototype.__ttV67Hooked) {
     const origPre = window.Phaser.Sprite.prototype.preUpdate;
     window.Phaser.Sprite.prototype.preUpdate = function (...args) {
       if (this.game && !allPhaserGames.has(this.game)) allPhaserGames.add(this.game);
       return origPre.apply(this, args);
     };
-    window.Phaser.Sprite.prototype.__ttV66Hooked = true;
+    window.Phaser.Sprite.prototype.__ttV67Hooked = true;
   }
 
-  if (window.Phaser?.Game?.prototype?.updateRender && !window.Phaser.Game.prototype.__ttV66Render) {
+  if (window.Phaser?.Game?.prototype?.updateRender && !window.Phaser.Game.prototype.__ttV67Render) {
     const origRender = window.Phaser.Game.prototype.updateRender;
     window.Phaser.Game.prototype.updateRender = function () {
       const res = origRender.apply(this, arguments);
@@ -1248,19 +1271,19 @@ function installPhaserHooks() {
       }
       return res;
     };
-    window.Phaser.Game.prototype.__ttV66Render = true;
+    window.Phaser.Game.prototype.__ttV67Render = true;
   }
 
-  if (window.Phaser?.Keyboard?.prototype?.processKeyDown && !window.Phaser.Keyboard.prototype.__ttV66KeyDown) {
+  if (window.Phaser?.Keyboard?.prototype?.processKeyDown && !window.Phaser.Keyboard.prototype.__ttV67KeyDown) {
     const origProcessDown = window.Phaser.Keyboard.prototype.processKeyDown;
     window.Phaser.Keyboard.prototype.processKeyDown = function (event) {
       if (event && shouldBlockKeyCode(event.keyCode)) return;
       return origProcessDown.apply(this, arguments);
     };
-    window.Phaser.Keyboard.prototype.__ttV66KeyDown = true;
+    window.Phaser.Keyboard.prototype.__ttV67KeyDown = true;
   }
 
-  if (window.Phaser?.Key?.prototype?.update && !window.Phaser.Key.prototype.__ttV66KeyUpd) {
+  if (window.Phaser?.Key?.prototype?.update && !window.Phaser.Key.prototype.__ttV67KeyUpd) {
     const origKeyUpd = window.Phaser.Key.prototype.update;
     window.Phaser.Key.prototype.update = function () {
       const res = origKeyUpd.apply(this, arguments);
@@ -1270,10 +1293,10 @@ function installPhaserHooks() {
       }
       return res;
     };
-    window.Phaser.Key.prototype.__ttV66KeyUpd = true;
+    window.Phaser.Key.prototype.__ttV67KeyUpd = true;
   }
 
-  if (window.Phaser?.Pointer?.prototype?.start && !window.Phaser.Pointer.prototype.__ttV66Start) {
+  if (window.Phaser?.Pointer?.prototype?.start && !window.Phaser.Pointer.prototype.__ttV67Start) {
     const origStart = window.Phaser.Pointer.prototype.start;
     window.Phaser.Pointer.prototype.start = function () {
       if (useFallbackDOMBlocks() && !window.__TT_CHAOS_END__ && window.__TT_IN_MAZE__ && window.__TT_LOCAL_IS_MEMBER__ &&
@@ -1284,18 +1307,18 @@ function installPhaserHooks() {
       }
       return origStart.apply(this, arguments);
     };
-    window.Phaser.Pointer.prototype.__ttV66Start = true;
+    window.Phaser.Pointer.prototype.__ttV67Start = true;
   }
 }
 installPhaserHooks();
 const phaserTimer = setInterval(() => {
   installPhaserHooks();
   if (
-    window.Phaser?.Sprite?.prototype?.__ttV66Hooked &&
-    window.Phaser?.Game?.prototype?.__ttV66Render &&
-    window.Phaser?.Keyboard?.prototype?.__ttV66KeyDown &&
-    window.Phaser?.Key?.prototype?.__ttV66KeyUpd &&
-    window.Phaser?.Pointer?.prototype?.__ttV66Start
+    window.Phaser?.Sprite?.prototype?.__ttV67Hooked &&
+    window.Phaser?.Game?.prototype?.__ttV67Render &&
+    window.Phaser?.Keyboard?.prototype?.__ttV67KeyDown &&
+    window.Phaser?.Key?.prototype?.__ttV67KeyUpd &&
+    window.Phaser?.Pointer?.prototype?.__ttV67Start
   ) {
     clearInterval(phaserTimer);
   }
